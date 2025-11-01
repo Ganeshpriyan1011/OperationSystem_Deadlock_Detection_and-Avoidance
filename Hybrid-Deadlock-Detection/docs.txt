@@ -1,0 +1,130 @@
+Hybrid Deadlock Detection - Presentation Docs
+
+1) Project Overview
+- Goal: Detect potential transactional deadlocks by combining Traditional (cycle detection) and Machine Learning methods, optionally persisting detections to Cassandra.
+- Deliverables:
+  - Traditional cycle detection over a waits-for graph.
+  - ML classifier trained on transaction features.
+  - Hybrid approach: ML + temporal feature + cycle check.
+  - Flask web app to upload a CSV and view concise results (no raw console logs).
+
+2) High-level Architecture
+- Data source: transactions CSV file.
+- Analysis engines (in-app):
+  - cycle: DFS-based cycle detection over a dependency graph.
+  - ml: RandomForestClassifier with basic features.
+  - hybrid: GradientBoosting with time_interval + cycle check.
+- Optional persistence (original scripts): Cassandra keyspace and tables to store detections.
+- Presentation layer: Flask app (templates/index.html) for CSV upload, method selection, and results display.
+
+3) Repository Layout (key files)
+- app.py: Flask server, CSV parsing, analysis routes, and in-process analysis logic.
+- templates/index.html: UI for uploads and results.
+- TraditionalDetection/cycleDetect.py: Standalone traditional cycle detection script (console + Cassandra write).
+- ML_Detection/ml.py: Standalone ML pipeline script (console + Cassandra write + simulation prints).
+- HybridDetection/hybrid.py: Standalone hybrid pipeline (console + Cassandra write).
+- connection.py: Creates Cassandra keyspace `test` and sets it active.
+- transactions.csv: Example dataset (can be replaced with your own).
+- requirements.txt: Python dependencies.
+
+4) Data Model (CSV expectations)
+Required columns in uploaded CSV:
+- transaction_id: string/UUID identifier per transaction.
+- lock_held: boolean/int (True/1 if the transaction holds a lock).
+- lock_requested: boolean/int (True/1 if the transaction requests a lock).
+- deadlock_occurred: boolean/int ground-truth label for model evaluation.
+Optional:
+- timestamp: string (e.g., YYYY-MM-DD HH:MM:SS) used to derive `time_interval` in the hybrid method.
+
+5) Algorithms and Logic
+5.1) Traditional Cycle Detection (cycle)
+- Build a dependency (waits-for) graph G where an edge A -> B means A waits for a resource held by B.
+- Use DFS with a recursion stack to detect a back-edge (cycle). A cycle implies potential deadlock.
+- Output: boolean deadlock flag and a list of involved transactions encountered when the cycle is found.
+
+5.2) ML Detection (ml)
+- Features: [lock_held, lock_requested].
+- Split: train/test = 80/20.
+- Model: RandomForestClassifier(n_estimators=100, random_state=42).
+- Metrics: classification_report (accuracy, precision, recall, f1, etc.).
+- Also runs cycle detection over the same data to identify any immediate graph-indicated deadlock and show involved transactions.
+
+5.3) Hybrid Detection (hybrid)
+- Parse timestamp (if present) and derive time_interval = diff between consecutive timestamps in seconds (missing -> 0).
+- Features: [lock_held, lock_requested, time_interval].
+- Model: GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, random_state=42).
+- Additional rule: recent_deadlock = max(time_interval) >= 10 seconds (threshold configurable).
+- Final decision: deadlock if cycle_detected OR recent_deadlock.
+
+6) Flask Web App Flow
+- Homepage (GET /):
+  - Presents CSV upload input and method selector (cycle, ml, hybrid).
+- Analyze (POST /analyze):
+  - Validates CSV, parses via pandas, checks required columns.
+  - Calls the chosen analysis engine in-process (no subprocess logs).
+  - Renders a friendly summary: badge (deadlock/no), message, involved transactions (if any), and ML metrics for ml/hybrid.
+- Legacy /run route remains (SSE to stream console), but the homepage no longer uses it.
+
+7) Setup & Run (Local)
+- Python: 3.11 recommended (compatible with pinned packages).
+- Create/activate project venv (already present):
+  - Windows: .\venv\Scripts\python.exe -m pip install -r requirements.txt
+  - Start server: .\venv\Scripts\python.exe app.py
+- Open http://127.0.0.1:5000 and upload your CSV.
+- Note: The new UI does not require Cassandra. The original standalone scripts do.
+
+8) Demo Script (for presentation)
+- Step 1: Briefly explain the problem: Transactions can deadlock when cycles exist in waits-for relations.
+- Step 2: Show the homepage and the required CSV schema.
+- Step 3: Upload sample CSV and run cycle method. Point out deadlock status and involved transactions.
+- Step 4: Run ml method. Highlight displayed metrics (accuracy, precision/recall) and compare with cycle result.
+- Step 5: Run hybrid method. Explain extra time_interval feature and rule-based augmentation (recent_deadlock threshold). Show final decision.
+- Step 6: Summarize: Hybrid can catch more nuanced scenarios by combining ML and temporal signals with classic cycle analysis.
+
+9) Cassandra Integration (original scripts)
+- connection.py creates keyspace `test`.
+- cycleDetect.py writes detections to table `cycledetect`.
+- ml.py and hybrid.py write to table `deadlock_info`.
+- To use Cassandra locally:
+  - Run a Cassandra instance (native 9042 port).
+  - python connection.py
+  - Then run the standalone scripts.
+- Note: The Flask upload flow does not write to Cassandra by default (can be added if needed).
+
+10) CSV Quality & Gotchas
+- Ensure booleans are either true/false or 1/0; pandas will interpret numerics as booleans when needed.
+- Timestamps should be consistent and parseable to enable time_interval in hybrid.
+- Class imbalance in deadlock labels can skew metrics; consider stratified splits or additional features for production use.
+
+11) Limitations & Future Work
+- Current models are trained per-upload with minimal features; no persisted model.
+- No hyperparameter tuning or cross-validation.
+- Simple threshold rule (time_interval >= 10s) for hybrid; can be made adaptive.
+- Optional Cassandra writes are disabled in web flow to keep the demo simple.
+- Future enhancements:
+  - Model persistence and versioning.
+  - Richer feature engineering (resource types, wait durations, contention degree).
+  - Real-time streaming ingest and near-real-time detection.
+  - Confusion matrix, ROC curves, and calibration reports in UI.
+  - Role-based access and audit logging.
+
+12) Troubleshooting
+- Flask cannot import: Ensure you run with the project venv: .\venv\Scripts\python.exe app.py
+- Port in use: Change port in app.py or stop other processes using 5000.
+- CSV parse errors: Verify required columns and CSV encoding; remove extra headers/merged cells.
+- ML metrics all zeros: Check class distribution; ensure both classes exist in labels.
+
+13) Security & Privacy Notes
+- CSV data is processed in-memory and not stored by default.
+- If enabling Cassandra writes, ensure your dataset does not include sensitive content or anonymize it.
+
+14) Performance Notes
+- Suitable for demo-scale datasets (up to few hundred thousand rows depending on environment).
+- For larger datasets, consider streaming reads, feature pruning, or offline training.
+
+15) Glossary
+- Deadlock: A situation where a set of transactions are waiting on each other, creating a cycle in the waits-for graph.
+- Waits-for graph: Directed graph of dependencies where edge A→B means A is waiting for a resource held by B.
+- Precision/Recall/F1: Standard classification metrics to evaluate ML models.
+
+End of document.

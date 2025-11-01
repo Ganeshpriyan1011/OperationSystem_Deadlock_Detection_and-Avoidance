@@ -1,0 +1,84 @@
+Hybrid Deadlock Detection - Definitions & Descriptions (Presentation Ready)
+
+Core Concepts
+- Deadlock: A situation where a set of transactions wait on each other in a cycle, so none can proceed.
+- Waits-for graph: Directed graph; edge A→B means A is waiting for a resource currently held by B.
+- Cycle detection: Finding a loop in the waits-for graph. Any cycle indicates a potential deadlock.
+- Transaction: A unit of work that may acquire and request locks on resources.
+- Resource/Lock: A controlled object that a transaction must hold to proceed, often exclusive.
+
+Project Methods
+- Traditional (cycle): Build a waits-for graph from CSV and run DFS with a recursion stack to detect cycles.
+- ML: Train a RandomForest using features lock_held and lock_requested to predict deadlock occurrence. Evaluated with accuracy/precision/recall/F1.
+- Hybrid: Train a GradientBoosting model using lock_held, lock_requested, and time_interval; combine with cycle detection and a rule on recent waits to decide deadlock.
+
+Data & Features
+- CSV required columns:
+  - transaction_id: unique ID (string/UUID) per transaction.
+  - lock_held: 1/0 or true/false; if the transaction currently holds a lock.
+  - lock_requested: 1/0 or true/false; if the transaction is requesting a lock.
+  - deadlock_occurred: 1/0 label indicating if a deadlock happened (for ML evaluation).
+- Optional column:
+  - timestamp: parseable datetime; used to compute time_interval.
+- time_interval: Seconds between consecutive transactions (diff of timestamps). Captures temporal pressure and contention trends.
+
+Algorithms (quick explainer)
+- DFS-based cycle detection:
+  - Maintain visited and stack sets; encountering a node already in stack implies a cycle.
+- RandomForest (ML):
+  - Ensemble of decision trees; averages predictions to reduce variance and improve robustness.
+- GradientBoosting (Hybrid):
+  - Sequentially builds weak learners to reduce residual errors; good for tabular features.
+- Hybrid rule:
+  - deadlock = cycle_detected OR (max(time_interval) ≥ threshold). Threshold default is 10s.
+
+Metrics & Interpretation
+- Accuracy: Fraction of correct predictions overall; can be misleading if classes are imbalanced.
+- Precision (class 1): Of predicted deadlocks, how many were actual deadlocks.
+- Recall (class 1): Of actual deadlocks, how many were correctly identified.
+- F1-score: Harmonic mean of precision and recall; balances both.
+- Macro average: Mean metric across classes, treating them equally.
+
+System Components
+- Flask web app: Simple UI to upload CSV and select method; shows concise results instead of console logs.
+- templates/index.html: Form for CSV upload and results panel (deadlock badge, involved transactions, metrics).
+- In-process analysis: Python functions inside app.py run detection directly on uploaded data.
+- Legacy scripts (optional): Standalone Python files that can write results to Cassandra.
+
+Cassandra (optional persistence)
+- Keyspace: A namespace for tables; this project uses keyspace `test`.
+- Tables:
+  - cycledetect: Stores cycle detection results.
+  - deadlock_info: Stores ML/Hybrid detections.
+- connection.py: Creates/activates keyspace `test`.
+
+Identifiers & Types
+- UUID: Universally Unique Identifier (e.g., 123e4567-e89b-12d3-a456-426614174000); used as stable transaction IDs.
+- Boolean fields: Accept 1/0 or true/false; ensure consistent formatting in CSV.
+- Timestamp format: Prefer YYYY-MM-DD HH:MM:SS (24-hour) for reliable parsing.
+
+Demo Talking Points
+- Problem: Transactions can block each other in cycles; early detection prevents system stalls.
+- Data: Simple CSV schema—easy to collect in most systems.
+- Methods:
+  - Cycle is deterministic and explainable.
+  - ML learns patterns beyond explicit cycles.
+  - Hybrid blends both plus time dynamics for better coverage.
+- Results page: Clear badge (deadlock/no), involved transactions, and ML metrics.
+- Extensibility: Add features (resource types, wait durations), tune models, or enable Cassandra storage.
+
+Practical Tips
+- Ensure both classes exist in data; otherwise ML metrics may be skewed.
+- For hybrid, add timestamps to unlock the time_interval advantage.
+- Validate CSV encoding and headers before uploading.
+
+Limitations
+- Models are trained per upload—no persistent model or historical learning.
+- Fixed threshold (10s) for recent_deadlock; may need tuning per workload.
+- No real-time streaming detection in the web path (batch analysis only).
+
+One-liners for slides
+- "Deadlock = cycle in waits-for graph."
+- "Hybrid = ML + time features + cycle check for robust detection."
+- "Upload CSV, get a clear decision and metrics—no console noise."
+- "Optional Cassandra persistence mirrors the original research scripts."

@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hybrid Deadlock Detection - Analyze CSV</title>
+  <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; background: #0b1220; color: #e6edf3; }
+    .container { max-width: 1200px; margin: 0 auto; display: grid; gap: 16px; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 16px; }
+    h1 { margin: 0 0 8px 0; font-size: 22px; }
+    h2 { margin: 0 0 8px 0; font-size: 16px; color: #cbd5e1; }
+    h3 { margin: 16px 0 8px 0; font-size: 14px; color: #cbd5e1; }
+    label { font-size: 14px; color: #cbd5e1; }
+    input[type="file"], select { background: #0b1220; color: #e6edf3; border: 1px solid #334155; border-radius: 8px; padding: 8px; width: 100%; }
+    .row { display: grid; grid-template-columns: 1fr 200px; gap: 12px; }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    button { background: #2563eb; color: white; border: none; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    .muted { color: #94a3b8; font-size: 13px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+    .ok { background: #064e3b; color: #a7f3d0; }
+    .err { background: #7f1d1d; color: #fecaca; }
+    .error { border: 1px solid #7f1d1d; background: #1f2937; color: #fecaca; padding: 10px; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #1f2937; padding: 8px; text-align: left; font-size: 14px; }
+    #waitForGraph { height: 500px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; }
+    #resolvedGraphWaitDie { height: 400px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; margin-top: 12px; }
+    #resolvedGraphWoundWait { height: 400px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; margin-top: 12px; }
+    .graph-controls { display: flex; gap: 8px; margin-top: 12px; }
+    .graph-btn { background: #374151; color: #e6edf3; border: 1px solid #4b5563; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    .graph-btn:hover { background: #4b5563; }
+    .graph-btn.active { background: #2563eb; border-color: #2563eb; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .avoidance-item { background: #1f2937; padding: 8px 12px; border-radius: 6px; margin-bottom: 8px; }
+    .avoidance-action { font-weight: bold; color: #60a5fa; }
+    .avoidance-action.abort { color: #f87171; }
+    .avoidance-action.wound { color: #fb923c; }
+    .legend { display: flex; gap: 16px; margin-top: 12px; font-size: 13px; }
+    .legend-item { display: flex; align-items: center; gap: 6px; }
+    .legend-color { width: 16px; height: 16px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Hybrid Deadlock Detection</h1>
+      <p class="muted">Upload a CSV and choose a method. We will analyze in the browser server and show structured results.</p>
+      <form method="post" action="/analyze" enctype="multipart/form-data">
+        <div class="row" style="margin-bottom:12px;">
+          <div>
+            <label for="file">CSV file</label>
+            <input id="file" name="file" type="file" accept=".csv" required />
+          </div>
+          <div>
+            <label for="method">Method</label>
+            <select id="method" name="method">
+              {% for m in methods %}
+                <option value="{{ m }}">{{ m }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit">Analyze</button>
+          <span class="muted">Required columns: transaction_id, lock_held, lock_requested, deadlock_occurred</span>
+        </div>
+      </form>
+    </div>
+
+    {% if error %}
+      <div class="card error">{{ error }}</div>
+    {% endif %}
+
+    {% if result %}
+      <div class="card">
+        <h2>Result ({{ result.method }})
+          {% if result.deadlock %}
+            <span class="badge err">Deadlock detected</span>
+          {% else %}
+            <span class="badge ok">No deadlock</span>
+          {% endif %}
+        </h2>
+        <p class="muted">{{ result.message }}</p>
+
+        {% if result.involved_transactions and result.involved_transactions|length > 0 %}
+          <h3>Involved Transactions</h3>
+          <ul>
+            {% for t in result.involved_transactions %}
+              <li>{{ t }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+
+        {% if result.graph %}
+          <h3>Wait-For Graph Visualization</h3>
+          <div id="waitForGraph"></div>
+          <div class="legend">
+            <div class="legend-item">
+              <div class="legend-color" style="background: #10b981;"></div>
+              <span>Normal Transaction</span>
+            </div>
+            <div class="legend-item">
+              <div class="legend-color" style="background: #ef4444;"></div>
+              <span>Deadlock Transaction</span>
+            </div>
+            <div class="legend-item">
+              <div class="legend-color" style="background: #f59e0b;"></div>
+              <span>Waiting Transaction</span>
+            </div>
+          </div>
+          <p class="muted" style="margin-top: 8px;">Showing only transactions with conflicts ({{ result.graph.nodes|length }} nodes, {{ result.graph.edges|length }} edges)</p>
+          <script>
+            (function() {
+              const graphData = {{ result.graph|tojson }};
+              
+              // Create nodes with colors based on status
+              const nodes = new vis.DataSet(
+                graphData.nodes.map(node => ({
+                  id: node.id,
+                  label: node.label,
+                  color: node.deadlock ? '#ef4444' : (node.status === 'waiting' ? '#f59e0b' : '#10b981'),
+                  font: { color: '#e6edf3', size: 14 },
+                  shape: 'circle',
+                  size: 30
+                }))
+              );
+              
+              // Create edges
+              const edges = new vis.DataSet(
+                graphData.edges.map(edge => ({
+                  from: edge.from,
+                  to: edge.to,
+                  arrows: { to: { enabled: true, scaleFactor: 0.5 } },
+                  color: { color: '#60a5fa', highlight: '#3b82f6' },
+                  smooth: { type: 'curvedCW', roundness: 0.2 },
+                  width: 2
+                }))
+              );
+              
+              const container = document.getElementById('waitForGraph');
+              const data = { nodes: nodes, edges: edges };
+              const options = {
+                physics: {
+                  enabled: true,
+                  stabilization: {
+                    enabled: true,
+                    iterations: 200,
+                    fit: true
+                  },
+                  barnesHut: {
+                    gravitationalConstant: -3000,
+                    centralGravity: 0.3,
+                    springLength: 200,
+                    springConstant: 0.05,
+                    damping: 0.09,
+                    avoidOverlap: 0.5
+                  }
+                },
+                interaction: {
+                  hover: true,
+                  tooltipDelay: 100,
+                  navigationButtons: true,
+                  keyboard: true
+                },
+                layout: {
+                  improvedLayout: true,
+                  hierarchical: false
+                }
+              };
+              
+              const network = new vis.Network(container, data, options);
+              
+              // Stop physics after stabilization for better performance
+              network.on('stabilizationIterationsDone', function() {
+                network.setOptions({ physics: false });
+              });
+            })();
+          </script>
+        {% endif %}
+
+        {% if result.metrics %}
+          <h3>ML Metrics</h3>
+          <table>
+            <thead>
+              <tr><th>Metric</th><th>Value</th></tr>
+            </thead>
+            <tbody>
+              {% if result.metrics.accuracy is defined %}
+                <tr><td>accuracy</td><td>{{ '%.3f'|format(result.metrics.accuracy) }}</td></tr>
+              {% endif %}
+              {% if result.metrics['1'] is defined %}
+                <tr><td>class 1 precision</td><td>{{ '%.3f'|format(result.metrics['1'].precision) }}</td></tr>
+                <tr><td>class 1 recall</td><td>{{ '%.3f'|format(result.metrics['1'].recall) }}</td></tr>
+                <tr><td>class 1 f1-score</td><td>{{ '%.3f'|format(result.metrics['1']['f1-score']) }}</td></tr>
+              {% endif %}
+              {% if result.metrics['macro avg'] is defined %}
+                <tr><td>macro avg f1</td><td>{{ '%.3f'|format(result.metrics['macro avg']['f1-score']) }}</td></tr>
+              {% endif %}
+            </tbody>
+          </table>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if result and result.avoidance %}
+      <div class="card">
+        <h2>Deadlock Avoidance Techniques</h2>
+        <p class="muted">Prevention schemes to avoid deadlocks before they occur</p>
+        
+        <div class="grid-2">
+          <div>
+            <h3>Wait-Die Scheme</h3>
+            <p class="muted" style="margin-bottom: 12px;">Older transactions wait, younger transactions abort (die)</p>
+            {% if result.avoidance.wait_die %}
+              {% for item in result.avoidance.wait_die[:10] %}
+                <div class="avoidance-item">
+                  <span style="color: #cbd5e1;">{{ item.transaction }}</span> → 
+                  <span class="avoidance-action {{ item.action }}">{{ item.action|upper }}</span>
+                  <span class="muted" style="font-size: 12px;">({{ item.reason }})</span>
+                </div>
+              {% endfor %}
+              
+              {% if result.avoidance.resolved_graph_wait_die %}
+                <h3 style="margin-top: 16px;">Resolved Graph (After Wait-Die)</h3>
+                <p class="muted" style="margin-bottom: 8px;">Graph after removing aborted transactions ({{ result.avoidance.resolved_graph_wait_die.nodes|length }} nodes, {{ result.avoidance.resolved_graph_wait_die.edges|length }} edges)</p>
+                <div id="resolvedGraphWaitDie"></div>
+                <script>
+                  (function() {
+                    const graphData = {{ result.avoidance.resolved_graph_wait_die|tojson }};
+                    const nodes = new vis.DataSet(
+                      graphData.nodes.map(node => ({
+                        id: node.id,
+                        label: node.label,
+                        color: '#10b981',
+                        font: { color: '#e6edf3', size: 14 },
+                        shape: 'circle',
+                        size: 30
+                      }))
+                    );
+                    const edges = new vis.DataSet(
+                      graphData.edges.map(edge => ({
+                        from: edge.from,
+                        to: edge.to,
+                        arrows: { to: { enabled: true, scaleFactor: 0.5 } },
+                        color: { color: '#10b981', highlight: '#059669' },
+                        smooth: { type: 'curvedCW', roundness: 0.2 },
+                        width: 2
+                      }))
+                    );
+                    const container = document.getElementById('resolvedGraphWaitDie');
+                    const network = new vis.Network(container, { nodes, edges }, {
+                      physics: {
+                        enabled: true,
+                        stabilization: { iterations: 150 },
+                        barnesHut: {
+                          gravitationalConstant: -2500,
+                          springLength: 180,
+                          avoidOverlap: 0.5
+                        }
+                      }
+                    });
+                    network.on('stabilizationIterationsDone', () => network.setOptions({ physics: false }));
+                  })();
+                </script>
+              {% endif %}
+            {% else %}
+              <p class="muted">No conflicts detected</p>
+            {% endif %}
+          </div>
+          
+          <div>
+            <h3>Wound-Wait Scheme</h3>
+            <p class="muted" style="margin-bottom: 12px;">Older transactions wound (force abort) younger, younger wait</p>
+            {% if result.avoidance.wound_wait %}
+              {% for item in result.avoidance.wound_wait[:10] %}
+                <div class="avoidance-item">
+                  <span style="color: #cbd5e1;">{{ item.transaction }}</span> → 
+                  <span class="avoidance-action {{ item.action }}">{{ item.action|upper }}</span>
+                  <span class="muted" style="font-size: 12px;">({{ item.reason }})</span>
+                </div>
+              {% endfor %}
+              
+              {% if result.avoidance.resolved_graph_wound_wait %}
+                <h3 style="margin-top: 16px;">Resolved Graph (After Wound-Wait)</h3>
+                <p class="muted" style="margin-bottom: 8px;">Graph after removing wounded transactions ({{ result.avoidance.resolved_graph_wound_wait.nodes|length }} nodes, {{ result.avoidance.resolved_graph_wound_wait.edges|length }} edges)</p>
+                <div id="resolvedGraphWoundWait"></div>
+                <script>
+                  (function() {
+                    const graphData = {{ result.avoidance.resolved_graph_wound_wait|tojson }};
+                    const nodes = new vis.DataSet(
+                      graphData.nodes.map(node => ({
+                        id: node.id,
+                        label: node.label,
+                        color: '#10b981',
+                        font: { color: '#e6edf3', size: 14 },
+                        shape: 'circle',
+                        size: 30
+                      }))
+                    );
+                    const edges = new vis.DataSet(
+                      graphData.edges.map(edge => ({
+                        from: edge.from,
+                        to: edge.to,
+                        arrows: { to: { enabled: true, scaleFactor: 0.5 } },
+                        color: { color: '#10b981', highlight: '#059669' },
+                        smooth: { type: 'curvedCW', roundness: 0.2 },
+                        width: 2
+                      }))
+                    );
+                    const container = document.getElementById('resolvedGraphWoundWait');
+                    const network = new vis.Network(container, { nodes, edges }, {
+                      physics: {
+                        enabled: true,
+                        stabilization: { iterations: 150 },
+                        barnesHut: {
+                          gravitationalConstant: -2500,
+                          springLength: 180,
+                          avoidOverlap: 0.5
+                        }
+                      }
+                    });
+                    network.on('stabilizationIterationsDone', () => network.setOptions({ physics: false }));
+                  })();
+                </script>
+              {% endif %}
+            {% else %}
+              <p class="muted">No conflicts detected</p>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</body>
+</html>
